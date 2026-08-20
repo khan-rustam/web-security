@@ -572,7 +572,7 @@ if [ "$SARIF" = 1 ]; then
   # SARIF 2.1.0 — what GitHub code scanning ingests.
   {
     printf '{"version":"2.1.0","$schema":"https://json.schemastore.org/sarif-2.1.0.json","runs":[{'
-    printf '"tool":{"driver":{"name":"web-security-baseline","informationUri":"https://github.com/khan-rustam/nala-senu","rules":[]}},'
+    printf '"tool":{"driver":{"name":"web-security-baseline","informationUri":"https://github.com/khan-rustam/web-security","rules":[]}},'
     printf '"results":['
     first=1
     for f in ${FINDINGS+"${FINDINGS[@]}"}; do

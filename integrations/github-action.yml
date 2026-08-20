@@ -21,7 +21,7 @@ jobs:
           fetch-depth: 0        # point 2 reads history for previously-committed secrets
 
       - name: Fetch the skill
-        run: git clone --depth 1 https://github.com/khan-rustam/nala-senu.git /tmp/wsb
+        run: git clone --depth 1 https://github.com/khan-rustam/web-security.git /tmp/wsb
 
       - name: Scan
         run: /tmp/wsb/scripts/scan.sh .

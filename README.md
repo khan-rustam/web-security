@@ -48,7 +48,7 @@ Flask, Next.js and Flutter live in
 Clone straight into your Claude Code skills directory:
 
 ```bash
-git clone https://github.com/khan-rustam/nala-senu.git \
+git clone https://github.com/khan-rustam/web-security.git \
   ~/.claude/skills/web-security-baseline
 ```
 
