@@ -13,7 +13,9 @@ not. "I was careful" is not a control. If a point has no line of code and no tes
 behind it, that point is FAILING — record it as failing, do not describe it as
 handled.
 
-Scanner: `scripts/scan.sh [path] [--brief]` (in this skill directory)
+Scanner: `scripts/scan.sh [path]` — add `--fix` to repair what is unambiguous,
+`--live URL` to check what a running site actually serves, `--write-baseline` to
+adopt it on a legacy repo without the build going red forever.
 Stack-specific code for every point: `references/stack-recipes.md`
 
 ## The 20 points
@@ -52,17 +54,23 @@ not file order:
 > secrets (1,2,3) → authn/authz (6,7) → injection (13,8,14) → sessions (9,10,11) → exposure (17,5) → surface (12,15,16,18,19,20)
 
 **Any change touching money, auth, KYC, or PII** — the point covering it needs a
-test that pins the behaviour, not just a fix. Nine of these are unprovable by
+test that pins the behaviour, not just a fix. Eight of these are unprovable by
 scanning (see below); a test is the only durable evidence.
 
 ## What the scanner can and cannot prove
 
-`scan.sh` mechanically checks **1, 2, 3, 9, 10, 11, 13, 15, 18, 19, 20** — eleven
-of the twenty.
+`scan.sh` mechanically checks **1, 2, 3, 9, 10, 11, 13, 15, 18, 19, 20** by
+pattern. With `python3` present it also proves **8 and 13 by data flow**: an AST
+pass tracks the request object through a function body and reports only the
+sinks a caller-controlled value actually reaches — so an f-string built from a
+hardcoded allowlist stops being a finding, and one built from `request.args`
+starts being a failure rather than a warning. With `--live URL` it additionally
+checks the headers a running site really serves, which is the only way to catch
+a proxy stripping what your config sets.
 
-It **cannot** prove **4, 5, 6, 7, 8, 12, 14, 16, 17** — these need reading the code,
+It still **cannot** prove **4, 5, 6, 7, 12, 14, 16, 17** — these need reading the code,
 because absence of a bad pattern is not presence of a control. A clean scan on
-those nine means *nothing was detected*, which is not the same as *the control
+those eight means *nothing was detected*, which is not the same as *the control
 exists*. Report them as unverified until you have read the handler or seen a test.
 
 The scanner grades severity rather than flagging every match. Each of these was

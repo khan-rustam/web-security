@@ -74,9 +74,13 @@ Follow `web-security-baseline` on every web or mobile task, without being asked.
 ## The scanner
 
 ```bash
-scripts/scan.sh                 # scan the current directory
-scripts/scan.sh ../my-api       # scan a path
-scripts/scan.sh ../my-api --brief   # only FAIL/WARN, for sweeping many repos
+scripts/scan.sh                      # scan the current directory
+scripts/scan.sh ../my-api            # scan a path
+scripts/scan.sh ../my-api --brief    # only FAIL/WARN, for sweeping many repos
+scripts/scan.sh ../my-api --fix      # repair what is unambiguous, asking first
+scripts/scan.sh ../my-api --live https://myapp.com   # check what is really served
+scripts/scan.sh ../my-api --write-baseline           # accept today's findings
+scripts/scan.sh ../my-api --json     # machine-readable
 ```
 
 Exit code is `0` when nothing failed and `1` when something did, so it drops
@@ -100,15 +104,75 @@ web-security-baseline  /path/to/your-api
   your-api  1 fail  2 warn  9 pass  8 manual
 ```
 
-Bash 4+, `git` and GNU/BSD `grep`. No other dependencies; nothing is installed
-or sent anywhere.
+Bash 4+, `git` and GNU/BSD `grep`. `python3` is optional and unlocks the
+data-flow pass; `curl` is optional and unlocks `--live`. Nothing is installed,
+and nothing leaves your machine unless you pass `--live`.
+
+### Tests
+
+```bash
+tests/run-tests.sh
+```
+
+Nineteen cases, fixtures generated on the fly, no network. Every one exists
+because something got it wrong once — and the negative cases matter more than
+the positive ones. A scanner that cries wolf gets switched off; one that passes
+unsafe code is worse than having none.
+
+### Data flow, not just patterns
+
+Grep can see that an f-string reaches `execute()`. It cannot see whether the
+interpolated value came from the request or from a hardcoded allowlist — and
+that is the entire difference between a SQL injection and an ordinary dynamic
+query.
+
+So when `python3` is available the scanner runs an AST pass that tracks the
+request object through each function body and reports only the sinks a
+caller-controlled value actually reaches:
+
+```python
+col = "created_at" if request.args.get("s") not in ALLOWED else "name"
+db.execute(text(f"SELECT * FROM u ORDER BY {col}"))   # not a finding — both branches are literals
+
+email = (await request.json())["email"]
+db.execute(text(f"SELECT * FROM u WHERE e = '{email}'"))   # FAIL — proven by data flow
+```
+
+It is intraprocedural on purpose. Following values across function boundaries
+needs a call graph, and guessing at one produces exactly the confident-but-wrong
+findings this project exists to avoid. A value that leaves the function is not
+tracked, which under-reports rather than over-reports.
+
+### Fixing, baselining, and checking the live site
+
+`--fix` repairs only what has one correct answer — writing a `dependabot.yml`
+that covers every manifest it can find, or adding a `headers()` block to
+`next.config.*` — and asks before each one. It will not rotate a leaked
+credential or move a token out of `localStorage`; those get described, never
+performed. A leaked secret prints the rotate-then-purge sequence instead,
+because untracking a file does not un-leak it.
+
+`--write-baseline` records today's findings to `.wsb-baseline`. They still
+print, marked `(known)`, but only **new** findings affect the exit code — which
+is what makes this adoptable on a repo that has years of history.
+
+`--live URL` fetches the running site and compares it to the config. The
+interesting result is not `FAIL` or `PASS` but the disagreement:
+
+```
+PASS   18 Add security headers (configured)
+FAIL   18 configured but NOT served — the live site is missing: Strict-Transport-Security …
+```
+
+That gap is a proxy stripping headers your config sets, and no amount of static
+analysis will ever find it.
 
 ### What it proves, and what it refuses to
 
-It mechanically checks **1, 2, 3, 9, 10, 11, 13, 15, 18, 19, 20** — eleven of
-the twenty.
+It checks **1, 2, 3, 9, 10, 11, 13, 15, 18, 19, 20** by pattern, **8 and 13** by
+data flow, and **18 and 19** against a live host when you pass `--live`.
 
-It reports **4, 5, 6, 7, 8, 12, 14, 16, 17** as `MANUAL`, never as a pass.
+It reports **4, 5, 6, 7, 12, 14, 16, 17** as `MANUAL`, never as a pass.
 Absence of a bad pattern is not presence of a control, and a scanner that
 implies otherwise is worse than no scanner.
 
