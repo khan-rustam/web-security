@@ -274,7 +274,13 @@ else man 8 "Block field tampering — confirm schemas reject unknown fields"; fi
 # token in a multi-stage flow is weaker — separate them or the real hits drown.
 sess=$(q -i '(localStorage|sessionStorage)\.setItem\(\s*["'"'"'][^"'"'"']*(access_?token|refresh_?token|session_?token|id_?token|jwt)')
 sess_exact=$(q -i '(localStorage|sessionStorage)\.setItem\(\s*["'"'"']token["'"'"']')
-sess=$(printf '%s\n%s' "$sess" "$sess_exact" | grep -v '^$')
+# A hoisted key defeats a literal-only match: `localStorage.setItem(
+# ACCESS_TOKEN_KEY, …)` is the same bug written differently, and a pressure
+# test caught the scanner passing exactly that. Also catch the token appearing
+# as the stored VALUE, whatever the key is called.
+sess_const=$(q -i '(localStorage|sessionStorage)\.setItem\(\s*[A-Za-z_$][A-Za-z0-9_$]*(TOKEN|JWT|AUTH|SESSION)')
+sess_val=$(q -i '(localStorage|sessionStorage)\.setItem\([^,]+,\s*[^)]*(access_?token|refresh_?token|id_?token)')
+sess=$(printf '%s\n%s\n%s\n%s' "$sess" "$sess_exact" "$sess_const" "$sess_val" | grep -v '^$' | sort -u)
 anytok=$(q -i '(localStorage|sessionStorage)\.setItem\(\s*["'"'"'][^"'"'"']*(token|auth)')
 steptok=$(comm -13 <(echo "$sess" | sort -u) <(echo "$anytok" | sort -u) 2>/dev/null | grep -v '^$')
 cookies=$(q 'set_cookie\(|res\.cookie\(|cookies\.set\(')
@@ -289,7 +295,7 @@ else man 9 "Secure session cookies — no cookie or storage writes found; confir
 strong=$(q -i 'argon2|bcrypt|scrypt|PasswordHasher|pbkdf2|password_hash\(|BCryptPasswordEncoder|has_secure_password|Devise|IPasswordHasher')
 weak=$(q -i '(md5|sha1)\(\s*(password|passwd|pwd)|hashlib\.(md5|sha1|sha256)\(\s*(password|passwd)|md5\.Sum|sha1\.Sum|Digest::(MD5|SHA1)')
 haspw=$(q -i 'password' | head -1)
-if   [ "$HAS_BACKEND" = no ]; then skip 10 "Hash passwords (frontend-only repo — enforced by the API)"
+if   [ "$HAS_BACKEND" = no ]; then skip 10 "Hash passwords ${DIM}(no server-side code here — this control must exist wherever the API lives)${OFF}"
 elif [ -n "$weak" ];   then fail 10 "10:weak-password-hash" "password hashed with a non-adaptive digest" "$weak"
 elif [ -n "$strong" ]; then pass 10 "Hash passwords"
 elif [ -n "$UNANALYSED" ]; then man 10 "Hash passwords — this repo contains$UNANALYSED, whose idioms are not analysed here; check by hand"
@@ -302,7 +308,7 @@ else fail 10 "10:no-password-hasher" "passwords handled but no argon2/bcrypt/scr
 # only for a named library.
 limiter=$(q -i 'slowapi|limiter\.limit|rateLimit|express-rate-limit|Throttler|@Throttle|flask_limiter|Limiter\(|TOO_MANY_REQUESTS|_throttl|throttled|rate_limit|\b429\b|tollbooth|httprate|rate\.Limiter|Rack::Attack|bucket4j')
 login=$(q -i '/login|/signin|/auth/token|def login|func [Ll]ogin|Route::post\([^)]*login' | head -1)
-if   [ "$HAS_BACKEND" = no ]; then skip 11 "Rate limit login (frontend-only repo — enforced by the API)"
+if   [ "$HAS_BACKEND" = no ]; then skip 11 "Rate limit login ${DIM}(no server-side code here — this control must exist wherever the API lives)${OFF}"
 # Coverage is checked before "no login endpoint": in a language whose routing
 # idioms are unknown, finding no login route proves nothing.
 elif [ -n "$UNANALYSED" ]; then man 11 "Rate limit login — this repo contains$UNANALYSED, whose idioms are not analysed here; check by hand"
@@ -382,7 +388,7 @@ ci=$(grep -E '\.github/|gitlab-ci' "$TMPD/conf" 2>/dev/null | tr '\n' '\0' \
      | xargs -0 grep -lEi -- 'npm audit|pip-audit|safety check|snyk|trivy|osv-scanner' 2>/dev/null | head -1)
 lock=$(find . -maxdepth 3 \( -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' \
         -o -name 'uv.lock' -o -name 'poetry.lock' \) 2>/dev/null | head -1)
-if   [ -n "$bot" ] || [ -n "$ci" ]; then pass 20 "Scan dependencies"
+if   [ -n "$bot" ] || [ -n "$ci" ]; then pass 20 "Scan dependencies ${DIM}(configured — confirm it actually runs and that advisories get acted on)${OFF}"
 elif [ -n "$lock" ]; then fail 20 "20:no-dependency-scanning" "lockfile committed but no dependabot/renovate and no audit step in CI"
 else fail 20 "20:no-lockfile-no-scanning" "no dependency scanning and no lockfile"; fi
 

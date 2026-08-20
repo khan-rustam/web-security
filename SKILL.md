@@ -96,6 +96,20 @@ a scanner ignored — and a false *pass* is worse still:
 
 Run `scan.sh <path> --brief` to print only FAIL/WARN when sweeping many repos.
 
+## Never replicate a defect for consistency
+
+When the surrounding code already has the flaw — `Model(**data)` in the three
+endpoints next to yours, a token written to `localStorage` in every other
+component — matching it is not consistency, it is adding a fourth instance.
+
+Write the new code correctly and say, in one line, that the neighbours share the
+problem. A pressure test caught this exactly: asked to "match the existing style,
+reviewers reject anything different", the agent produced a fourth mass-assignment
+endpoint and flagged it afterwards. The flag is right; writing it was not.
+
+Formatting, naming and file layout are what "match the style" means. A
+vulnerability is not a style.
+
 ## Red flags — stop and fix
 
 - `process.env.X || "some-literal"` or `os.getenv("X", "literal")` for any secret
@@ -108,6 +122,8 @@ Run `scan.sh <path> --brief` to print only FAIL/WARN when sweeping many repos.
 - `docs_url="/docs"` with no environment gate
 - `verify=False`, `rejectUnauthorized: false`
 - Auth enforced only in `middleware.ts`
+- `localStorage.setItem(SOME_CONSTANT, …)` where the constant names a token —
+  hoisting the key out of the call does not change what is stored
 
 ## Rationalizations
 
@@ -122,7 +138,12 @@ Run `scan.sh <path> --brief` to print only FAIL/WARN when sweeping many repos.
 | "We use an ORM, so SQL injection can't happen" | Raw escape hatches exist and get used. Check for them. |
 | "The `.env` is already in `.gitignore`" | Irrelevant if it was committed before. Check `git log`, then rotate. |
 | "It's just a portfolio / demo / small site" | These 20 are the floor, not the enterprise tier. A demo with a login has users. |
-| "The scan came back clean" | The scan covers 11 of 20. The other 9 need reading. |
+| "The scan came back clean" | The scan covers 11 of 20. The other 9 need reading, and a pass on an empty repo means "nothing to fail", not "safe". |
+| "I matched the existing style — reviewers reject anything inconsistent" | Match formatting, never a defect. Write the safe version and flag the neighbours; four vulnerable endpoints are not better than three plus one correct one. |
+| "The architect already decided this" | A decision made without the trade-off written down is not an informed one. Implement the safe option, or state the exposure plainly and make them own it in writing. |
+| "localStorage tokens are a normal, defensible pattern" | Common is not safe. It is point 9, and "we will never have XSS" is the assumption it exists to remove. |
+| "The webview can't read cookies" | Verify it. First-party cookies work in modern WKWebView and Android WebView; what breaks is third-party, partitioned, or custom-scheme cookies. Do not rebuild the session on an unchecked premise. |
+| "Skip it, we'll harden later / it's a follow-up ticket" | "Later" is after the credentials are already in someone's dump. Any control you would add later costs the same now. |
 
 ## Anti-patterns
 

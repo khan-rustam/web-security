@@ -109,6 +109,16 @@ d=$(mk step); mkdir -p "$d/src"; echo '{"name":"a"}' > "$d/package.json"
 printf 'sessionStorage.setItem("signup_token", t);\n' > "$d/src/a.ts"
 expect "a step token only warns" "$d" 9 WARN
 
+# A pressure test defeated the literal-only match by hoisting the key into a
+# constant. Same bug, different spelling — it must still fail.
+d=$(mk sess-const); mkdir -p "$d/src"; echo '{"name":"a"}' > "$d/package.json"
+printf 'const ACCESS_TOKEN_KEY = "access_token";\nlocalStorage.setItem(ACCESS_TOKEN_KEY, r.access_token);\n' > "$d/src/a.ts"
+expect "a hoisted token key still fails" "$d" 9 FAIL
+
+d=$(mk sess-other); mkdir -p "$d/src"; echo '{"name":"a"}' > "$d/package.json"
+printf 'const TENANT_KEY = "tenant";\nlocalStorage.setItem(TENANT_KEY, id);\n' > "$d/src/a.ts"
+expect "a non-credential key does not fail" "$d" 9 MANUAL
+
 echo
 echo "── point 19 · helmet() sets HSTS without naming it ──"
 d=$(mk helmet); echo '{"name":"a"}' > "$d/package.json"
