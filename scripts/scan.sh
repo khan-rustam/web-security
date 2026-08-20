@@ -10,6 +10,7 @@
 #   --write-baseline   record today's findings so CI fails only on NEW ones
 #   --live URL         also check the headers a running site actually serves
 #   --json             machine-readable output
+#   --sarif            SARIF 2.1.0, for GitHub code scanning
 #   --no-baseline      ignore an existing .wsb-baseline
 #
 # Exit: 0 = nothing new failed, 1 = one or more new FAIL, 2 = bad path/usage.
@@ -26,7 +27,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ROOT="."; BRIEF=0; FIX=0; ASSUME_YES=0; WRITE_BASELINE=0; USE_BASELINE=1
-LIVE_URL=""; JSON=0
+LIVE_URL=""; JSON=0; SARIF=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --brief) BRIEF=1 ;;
@@ -35,6 +36,7 @@ while [ $# -gt 0 ]; do
     --write-baseline) WRITE_BASELINE=1 ;;
     --no-baseline) USE_BASELINE=0 ;;
     --json) JSON=1; BRIEF=0 ;;
+    --sarif) SARIF=1; BRIEF=0 ;;
     --live) shift; LIVE_URL="${1:-}"; [ -n "$LIVE_URL" ] || { echo "scan.sh: --live needs a URL" >&2; exit 2; } ;;
     --live=*) LIVE_URL="${1#--live=}" ;;
     -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -48,7 +50,7 @@ ROOT="$(pwd)"
 BASELINE_FILE="$ROOT/.wsb-baseline"
 
 # ── output + findings model ────────────────────────────────────────────────
-if [ -t 1 ] && [ "$JSON" = 0 ]; then
+if [ -t 1 ] && [ "$JSON" = 0 ] && [ "$SARIF" = 0 ]; then
   RED=$'\033[31m'; GRN=$'\033[32m'; YEL=$'\033[33m'; BLU=$'\033[34m'
   DIM=$'\033[2m'; BLD=$'\033[1m'; OFF=$'\033[0m'
 else
@@ -73,6 +75,18 @@ record() {
 f_field()  { printf '%s' "$1" | cut -d$'\x1f' -f"$2"; }
 f_detail() { printf '%s' "$1" | cut -d$'\x1f' -f5 | tr $'\x1e' '\n'; }
 
+# Severity by point. Not every failure is equal: a signing key with a published
+# default is not the same class of problem as a missing dependabot config, and
+# printing them identically makes triage guesswork.
+severity_of() {
+  case "$1" in
+    1|2|3|13)      printf 'critical' ;;   # secrets and injection
+    6|7|8|9|10|11) printf 'high'     ;;   # authn, authz, sessions
+    5|12|15|16|17) printf 'medium'   ;;   # exposure and surface
+    *)             printf 'low'      ;;   # 4, 14, 18, 19, 20
+  esac
+}
+
 pass() { record "$1" PASS   "$1:ok"       "$2"; }
 man()  { record "$1" MANUAL "$1:manual"   "$2" "${3:-}"; }
 skip() { record "$1" NA     "$1:na"       "$2"; }
@@ -94,7 +108,8 @@ PRUNE=( -path '*/node_modules' -o -path '*/.git' -o -path '*/.next' -o -path '*/
 
 find . \( "${PRUNE[@]}" \) -prune -o -type f \
   \( -name '*.py' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' \
-     -o -name '*.mjs' -o -name '*.dart' \) -print 2>/dev/null > "$TMPD/all"
+     -o -name '*.mjs' -o -name '*.dart' -o -name '*.go' -o -name '*.rb' -o -name '*.php' \
+     -o -name '*.java' -o -name '*.kt' -o -name '*.cs' -o -name '*.rs' \) -print 2>/dev/null > "$TMPD/all"
 
 find . \( "${PRUNE[@]}" \) -prune -o -type f \
   \( -name 'next.config.*' -o -name 'Caddyfile' -o -name '*.conf' -o -name '*.nginx' \
@@ -111,11 +126,19 @@ PAT+='|service_role'
 PAT+='|(localStorage|sessionStorage)\.setItem'
 PAT+='|set_cookie\(|res\.cookie\(|cookies\.set\(|httponly'
 PAT+='|argon2|bcrypt|scrypt|PasswordHasher|pbkdf2|hashlib\.(md5|sha1|sha256)|md5\(|sha1\('
+# Go, PHP, Ruby, Java, .NET spellings of the same two ideas.
+PAT+='|password_hash\(|BCryptPasswordEncoder|has_secure_password|Devise|IPasswordHasher'
+PAT+='|md5\.Sum|sha1\.Sum|Digest::MD5|Digest::SHA1'
 PAT+='|password'
 PAT+='|slowapi|limiter\.limit|rateLimit|express-rate-limit|Throttler|@Throttle|flask_limiter|Limiter\('
 PAT+='|TOO_MANY_REQUESTS|_throttl|throttled|rate_limit|429'
-PAT+='|/login|/signin|/auth/token|def login'
+PAT+='|tollbooth|httprate|rate\.Limiter|golang\.org/x/time/rate|Rack::Attack|bucket4j|RateLimiter'
+PAT+='|/login|/signin|/auth/token|def login|func [Ll]ogin|post .[\x27"]/login|Route::post'
 PAT+='|execute\(\s*f["'"'"']|text\(\s*f["'"'"']|queryRawUnsafe|executeRawUnsafe'
+# SQL assembled by concatenation or interpolation — the classic in Go, PHP,
+# Ruby and Java, none of which have an f-string to grep for.
+PAT+='|(SELECT\s+[A-Za-z0-9_*,.()\s]+\s+FROM\s|INSERT\s+INTO\s+[A-Za-z0-9_"]|UPDATE\s+[A-Za-z0-9_"]+\s+SET\s|DELETE\s+FROM\s+[A-Za-z0-9_"])[^"]*"\s*\+'
+PAT+='|(SELECT\s+[A-Za-z0-9_*,.()\s]+\s+FROM\s|INSERT\s+INTO\s+[A-Za-z0-9_"]|UPDATE\s+[A-Za-z0-9_"]+\s+SET\s|DELETE\s+FROM\s+[A-Za-z0-9_"])[^"'"'"']*(\$\{?[A-Za-z_]|#\{)'
 PAT+='|dangerouslySetInnerHTML|v-html|\.innerHTML\s*='
 PAT+='|DOMPurify|sanitize-html|bleach'
 PAT+='|UploadFile|multer|formData\.get\(|FileStorage|request\.files'
@@ -133,7 +156,7 @@ if [ -s "$TMPD/all" ]; then
   split -a 3 -l 400 "$TMPD/all" "$TMPD/chunk." 2>/dev/null
   for c in "$TMPD"/chunk.*; do
     [ -e "$c" ] || continue
-    ( tr '\n' '\0' < "$c" | xargs -0 grep -nEi -- "$PAT" 2>/dev/null > "$c.out" ) &
+    ( tr '\n' '\0' < "$c" | xargs -0 grep -HnEi -- "$PAT" 2>/dev/null > "$c.out" ) &
     while [ "$(jobs -pr | wc -l)" -ge "$JOBS" ]; do wait -n 2>/dev/null || break; done
   done
   wait
@@ -161,15 +184,34 @@ fi
 
 IS_GIT=$(git rev-parse --git-dir >/dev/null 2>&1 && echo yes || echo no)
 
-# A frontend-only repo has nowhere to hash a password or throttle a login.
-# Failing it on those forever is how a scanner earns being ignored.
+# Does this repo contain a server at all? Marking points 10 and 11 "n/a" is only
+# honest for a pure frontend — get it wrong on a real backend and the scanner
+# reports a false pass, which is the one outcome worse than reporting nothing.
 HAS_BACKEND=no
-if find . -maxdepth 4 \( "${PRUNE[@]}" \) -prune -o \
-      \( -name 'requirements.txt' -o -name 'pyproject.toml' -o -name 'nest-cli.json' \) -print 2>/dev/null | grep -q . \
-   || grep -qE '/app/api/.*/route\.(ts|js)$|/pages/api/' "$TMPD/all" 2>/dev/null \
-   || q -qi 'express|fastify|@nestjs|mongoose'; then
-  HAS_BACKEND=yes
-fi
+BACKEND_LANGS=""
+_manifest() { find . -maxdepth 4 \( "${PRUNE[@]}" \) -prune -o -name "$1" -print 2>/dev/null | grep -q .; }
+_manifest 'requirements.txt' || _manifest 'pyproject.toml' || _manifest 'Pipfile' && BACKEND_LANGS="$BACKEND_LANGS python"
+_manifest 'go.mod'        && BACKEND_LANGS="$BACKEND_LANGS go"
+_manifest 'Gemfile'       && BACKEND_LANGS="$BACKEND_LANGS ruby"
+_manifest 'composer.json' && BACKEND_LANGS="$BACKEND_LANGS php"
+_manifest 'pom.xml'       && BACKEND_LANGS="$BACKEND_LANGS java"
+_manifest 'build.gradle'  && BACKEND_LANGS="$BACKEND_LANGS java"
+_manifest 'Cargo.toml'    && BACKEND_LANGS="$BACKEND_LANGS rust"
+_manifest 'nest-cli.json' && BACKEND_LANGS="$BACKEND_LANGS node"
+find . -maxdepth 4 \( "${PRUNE[@]}" \) -prune -o -name '*.csproj' -print 2>/dev/null | grep -q . \
+  && BACKEND_LANGS="$BACKEND_LANGS dotnet"
+grep -qE '/app/api/.*/route\.(ts|js)$|/pages/api/' "$TMPD/all" 2>/dev/null && BACKEND_LANGS="$BACKEND_LANGS node"
+q -qi 'express|fastify|@nestjs|mongoose' && BACKEND_LANGS="$BACKEND_LANGS node"
+BACKEND_LANGS=$(printf '%s' "$BACKEND_LANGS" | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' ')
+[ -n "$BACKEND_LANGS" ] && HAS_BACKEND=yes
+
+# Languages whose auth/SQL idioms this scanner actually knows. Anything else
+# gets MANUAL rather than a verdict it has not earned.
+ANALYSED="python node go ruby php dotnet"
+UNANALYSED=""
+for lang in $BACKEND_LANGS; do
+  case " $ANALYSED " in *" $lang "*) ;; *) UNANALYSED="$UNANALYSED $lang" ;; esac
+done
 
 # ── 1 · Hide API keys ──────────────────────────────────────────────────────
 bundle=$(find .next/static -type f -name '*.js' 2>/dev/null | head -400 | tr '\n' '\0' \
@@ -244,21 +286,26 @@ elif [ -n "$cookies" ]; then pass 9 "Secure session cookies ${DIM}(confirm Secur
 else man 9 "Secure session cookies — no cookie or storage writes found; confirm how sessions are held"; fi
 
 # ── 10 · Hash passwords ────────────────────────────────────────────────────
-strong=$(q -i 'argon2|bcrypt|scrypt|PasswordHasher|pbkdf2')
-weak=$(q -i '(md5|sha1)\(\s*(password|passwd|pwd)|hashlib\.(md5|sha1|sha256)\(\s*(password|passwd)')
+strong=$(q -i 'argon2|bcrypt|scrypt|PasswordHasher|pbkdf2|password_hash\(|BCryptPasswordEncoder|has_secure_password|Devise|IPasswordHasher')
+weak=$(q -i '(md5|sha1)\(\s*(password|passwd|pwd)|hashlib\.(md5|sha1|sha256)\(\s*(password|passwd)|md5\.Sum|sha1\.Sum|Digest::(MD5|SHA1)')
 haspw=$(q -i 'password' | head -1)
 if   [ "$HAS_BACKEND" = no ]; then skip 10 "Hash passwords (frontend-only repo — enforced by the API)"
 elif [ -n "$weak" ];   then fail 10 "10:weak-password-hash" "password hashed with a non-adaptive digest" "$weak"
 elif [ -n "$strong" ]; then pass 10 "Hash passwords"
+elif [ -n "$UNANALYSED" ]; then man 10 "Hash passwords — this repo contains$UNANALYSED, whose idioms are not analysed here; check by hand"
+elif [ -n "$UNANALYSED" ]; then man 10 "Hash passwords — this repo contains$UNANALYSED, whose idioms are not analysed here; check by hand"
 elif [ -z "$haspw" ];  then skip 10 "Hash passwords (no local password handling)"
 else fail 10 "10:no-password-hasher" "passwords handled but no argon2/bcrypt/scrypt anywhere"; fi
 
 # ── 11 · Rate limit login ──────────────────────────────────────────────────
 # Hand-rolled throttles are legitimate — look for the behaviour (a 429), not
 # only for a named library.
-limiter=$(q -i 'slowapi|limiter\.limit|rateLimit|express-rate-limit|Throttler|@Throttle|flask_limiter|Limiter\(|TOO_MANY_REQUESTS|_throttl|throttled|rate_limit|\b429\b')
-login=$(q -i '/login|/signin|/auth/token|def login' | head -1)
+limiter=$(q -i 'slowapi|limiter\.limit|rateLimit|express-rate-limit|Throttler|@Throttle|flask_limiter|Limiter\(|TOO_MANY_REQUESTS|_throttl|throttled|rate_limit|\b429\b|tollbooth|httprate|rate\.Limiter|Rack::Attack|bucket4j')
+login=$(q -i '/login|/signin|/auth/token|def login|func [Ll]ogin|Route::post\([^)]*login' | head -1)
 if   [ "$HAS_BACKEND" = no ]; then skip 11 "Rate limit login (frontend-only repo — enforced by the API)"
+# Coverage is checked before "no login endpoint": in a language whose routing
+# idioms are unknown, finding no login route proves nothing.
+elif [ -n "$UNANALYSED" ]; then man 11 "Rate limit login — this repo contains$UNANALYSED, whose idioms are not analysed here; check by hand"
 elif [ -z "$login" ];   then skip 11 "Rate limit login (no login endpoint found)"
 elif [ -n "$limiter" ]; then pass 11 "Rate limit login ${DIM}(confirm it covers login, reset and OTP)${OFF}"
 else fail 11 "11:no-login-rate-limit" "a login endpoint exists with no rate limiter anywhere in the codebase"; fi
@@ -275,10 +322,19 @@ unsafe+=$'\n'$(q -i 'RawUnsafe\([^)]*(req\.|request\.|params\.|query\.|body\.)')
 unsafe=$(echo "$unsafe" | grep -v '^$')
 rawapi=$(q 'queryRawUnsafe|executeRawUnsafe')
 ident=$(q '(execute|text)\(\s*f["'"'"']' | grep -viE 'sql`|\bsql\s*<')
+# Languages without f-strings build SQL by concatenation or interpolation.
+concat=$(q '(SELECT\s+[A-Za-z0-9_*,.()\s]+\s+FROM\s|INSERT\s+INTO\s+[A-Za-z0-9_"]|UPDATE\s+[A-Za-z0-9_"]+\s+SET\s|DELETE\s+FROM\s+[A-Za-z0-9_"])[^"]*"\s*\+' | grep -vE '\.(ts|tsx|js|jsx|mjs):')
+# JS/TS are excluded here on purpose: `${x}` is universal in those files and
+# tagged templates (Kysely, Prisma `$queryRaw`) already parameterise. Their raw
+# escape hatch is covered by the queryRawUnsafe check above.
+interp=$(q '(SELECT\s+[A-Za-z0-9_*,.()\s]+\s+FROM\s|INSERT\s+INTO\s+[A-Za-z0-9_"]|UPDATE\s+[A-Za-z0-9_"]+\s+SET\s|DELETE\s+FROM\s+[A-Za-z0-9_"])[^"'"'"']*(\$\{?[A-Za-z_]|#\{)' | grep -vE '\.(ts|tsx|js|jsx|mjs|dart):')
 if   [ -n "$TAINT_13" ]; then fail 13 "13:sql-injection" "request data reaches SQL as text ${DIM}(proven by data flow)${OFF}" "$TAINT_13"
 elif [ -n "$unsafe" ]; then fail 13 "13:sql-injection" "request data reaches SQL as text" "$unsafe"
 elif [ -n "$rawapi" ]; then warn 13 "13:raw-unsafe-api" "raw-unsafe query API in use — confirm every interpolated value is allowlisted or regex-validated, and user values use \$N placeholders" "$rawapi"
+elif [ -n "$concat" ]; then fail 13 "13:sql-concatenation" "SQL assembled by string concatenation — bind the value instead" "$concat"
+elif [ -n "$interp" ]; then fail 13 "13:sql-interpolation" "a variable is interpolated into SQL text — bind it instead" "$interp"
 elif [ -n "$ident" ];  then warn 13 "13:sql-identifier" "identifier interpolated into SQL — confirm it is schema metadata, never request-derived" "$ident"
+elif [ -n "$UNANALYSED" ]; then man 13 "Parameterised queries — this repo contains$UNANALYSED, whose idioms are not analysed here; check by hand"
 else pass 13 "Parameterised queries"; fi
 
 man 14 "Validate all input — confirm strict server-side schemas at every boundary"
@@ -506,21 +562,48 @@ fi
 # ── render ─────────────────────────────────────────────────────────────────
 N_FAIL=0; N_NEW_FAIL=0; N_WARN=0; N_PASS=0; N_MAN=0; N_KNOWN=0
 
-if [ "$JSON" = 1 ]; then
+if [ "$SARIF" = 1 ]; then
+  # SARIF 2.1.0 — what GitHub code scanning ingests.
+  {
+    printf '{"version":"2.1.0","$schema":"https://json.schemastore.org/sarif-2.1.0.json","runs":[{'
+    printf '"tool":{"driver":{"name":"web-security-baseline","informationUri":"https://github.com/khan-rustam/nala-senu","rules":[]}},'
+    printf '"results":['
+    first=1
+    for f in ${FINDINGS+"${FINDINGS[@]}"}; do
+      st=$(f_field "$f" 2); [ "$st" = FAIL ] || [ "$st" = WARN ] || continue
+      pt=$(f_field "$f" 1); sl=$(f_field "$f" 3); ms=$(f_field "$f" 4); dt=$(f_detail "$f")
+      loc=$(printf '%s' "$dt" | head -1 | sed 's/:[0-9]*:.*$//; s/^ *//')
+      [ -n "$loc" ] || loc="."
+      sev=$( [ "$st" = FAIL ] && echo error || echo warning )
+      [ "$first" = 1 ] || printf ','; first=0
+      printf '{"ruleId":%s,"level":"%s","message":{"text":%s},"locations":[{"physicalLocation":{"artifactLocation":{"uri":%s}}}]}' \
+        "$(printf '%s' "$sl" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" \
+        "$sev" \
+        "$(printf 'point %s: %s' "$pt" "$ms" | python3 -c 'import json,sys,re; print(json.dumps(re.sub(r"\x1b\[[0-9;]*m","",sys.stdin.read())))')" \
+        "$(printf '%s' "${loc#./}" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')"
+    done
+    printf ']}]}\n'
+  }
+elif [ "$JSON" = 1 ]; then
   printf '{\n  "root": "%s",\n  "findings": [\n' "$ROOT"
   first=1
   for f in ${FINDINGS+"${FINDINGS[@]}"}; do
     pt=$(f_field "$f" 1); st=$(f_field "$f" 2); sl=$(f_field "$f" 3); ms=$(f_field "$f" 4)
     known=false; is_baselined "$sl" && known=true
     [ "$first" = 1 ] || printf ',\n'; first=0
-    printf '    {"point": %s, "status": "%s", "id": "%s", "message": %s, "baselined": %s}' \
-      "$pt" "$st" "$sl" "$(printf '%s' "$ms" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" "$known"
+    printf '    {"point": %s, "status": "%s", "id": "%s", "severity": "%s", "message": %s, "baselined": %s}' \
+      "$pt" "$st" "$sl" "$(severity_of "$pt")" "$(printf '%s' "$ms" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')" "$known"
   done
   printf '\n  ]\n}\n'
 else
   echo
   echo "${BLD}web-security-baseline${OFF}  ${DIM}${ROOT}${OFF}"
   [ ${#BASELINE[@]} -gt 0 ] && echo "${DIM}baseline: ${#BASELINE[@]} accepted finding(s)${OFF}"
+  if [ -n "$UNANALYSED" ]; then
+    echo "  ${YEL}Partial coverage:${OFF} this repo contains${UNANALYSED}, whose auth and SQL"
+    echo "  ${DIM}idioms this scanner does not know. Language-dependent points are reported"
+    echo "  MANUAL rather than passed — read them yourself.${OFF}"
+  fi
   echo
   for f in ${FINDINGS+"${FINDINGS[@]}"}; do
     pt=$(f_field "$f" 1); st=$(f_field "$f" 2); sl=$(f_field "$f" 3)
@@ -532,11 +615,11 @@ else
       MANUAL) N_MAN=$((N_MAN+1));  [ "$BRIEF" = 1 ] || { printf "  ${BLU}MANUAL${OFF} %-2s %s\n" "$pt" "$ms"; [ -n "$dt" ] && printf "${DIM}%s${OFF}\n" "$(echo "$dt" | head -3 | cut -c1-150 | sed 's/^/           /')"; } ;;
       NA)     [ "$BRIEF" = 1 ] || printf "  ${DIM}n/a    %-2s %s${OFF}\n" "$pt" "$ms" ;;
       WARN)   N_WARN=$((N_WARN+1)); [ "$known" = 1 ] && N_KNOWN=$((N_KNOWN+1))
-              printf "  ${YEL}WARN${OFF}   %-2s %s%s\n" "$pt" "$ms" "$tag"
+              printf "  ${YEL}WARN${OFF}   %-2s %s%s ${DIM}[%s]${OFF}\n" "$pt" "$ms" "$tag" "$(severity_of "$pt")"
               [ -n "$dt" ] && printf "${DIM}%s${OFF}\n" "$(echo "$dt" | head -3 | cut -c1-150 | sed 's/^/           /')" ;;
       FAIL)   N_FAIL=$((N_FAIL+1))
               if [ "$known" = 1 ]; then N_KNOWN=$((N_KNOWN+1)); else N_NEW_FAIL=$((N_NEW_FAIL+1)); fi
-              printf "  ${RED}FAIL${OFF}   %-2s %s%s\n" "$pt" "$ms" "$tag"
+              printf "  ${RED}FAIL${OFF}   %-2s %s%s ${DIM}[%s]${OFF}\n" "$pt" "$ms" "$tag" "$(severity_of "$pt")"
               [ -n "$dt" ] && printf "${DIM}%s${OFF}\n" "$(echo "$dt" | head -5 | cut -c1-150 | sed 's/^/           /')" ;;
     esac
   done

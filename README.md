@@ -81,15 +81,40 @@ scripts/scan.sh ../my-api --fix      # repair what is unambiguous, asking first
 scripts/scan.sh ../my-api --live https://myapp.com   # check what is really served
 scripts/scan.sh ../my-api --write-baseline           # accept today's findings
 scripts/scan.sh ../my-api --json     # machine-readable
+scripts/scan.sh ../my-api --sarif    # SARIF 2.1.0 for GitHub code scanning
 ```
+
+### Languages
+
+Python, TypeScript/JavaScript, Go, Ruby, PHP, Dart and .NET idioms are
+recognised for the auth, hashing and SQL checks.
+
+If a repo contains a backend language the scanner does **not** know — Java,
+Kotlin, Rust — it says so at the top and reports the language-dependent points
+`MANUAL` instead of passing them:
+
+```
+Partial coverage: this repo contains java, whose auth and SQL
+idioms this scanner does not know. Language-dependent points are reported
+MANUAL rather than passed — read them yourself.
+```
+
+A confident green on a stack it cannot read is the worst thing a tool like this
+can do, so it refuses to give one.
 
 Exit code is `0` when nothing failed and `1` when something did, so it drops
 into CI unchanged:
 
-```yaml
-- name: Security baseline
-  run: ~/.claude/skills/web-security-baseline/scripts/scan.sh .
-```
+Ready-made integrations are in [`integrations/`](integrations/):
+
+- **`pre-commit`** — blocks a commit that introduces a *new* failure. Copy it to
+  `.git/hooks/pre-commit`.
+- **`github-action.yml`** — runs on every PR and uploads SARIF, so findings land
+  in the repository's Security tab.
+
+Findings carry a severity — `critical` for secrets and injection, `high` for
+authn/authz/sessions, down to `low` — because a signing key with a published
+default is not the same class of problem as a missing dependabot config.
 
 Output looks like this:
 
@@ -114,7 +139,7 @@ and nothing leaves your machine unless you pass `--live`.
 tests/run-tests.sh
 ```
 
-Nineteen cases, fixtures generated on the fly, no network. Every one exists
+Thirty-one cases, fixtures generated on the fly, no network. Every one exists
 because something got it wrong once — and the negative cases matter more than
 the positive ones. A scanner that cries wolf gets switched off; one that passes
 unsafe code is worse than having none.
@@ -242,6 +267,17 @@ a token in it. If the key ships to the browser, it is an obfuscation key, not a
 secret — and the name is the control.
 
 ---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The short version: every change to a
+check needs a test in **both** directions. Catching the bad case is half a rule;
+the half that matters is leaving correct code alone.
+
+The skill's own guidance is tested differently — see
+[`tests/pressure-scenarios.md`](tests/pressure-scenarios.md) for the adversarial
+scenarios that check whether an agent under deadline pressure follows the rules
+or talks its way past them.
 
 ## License
 

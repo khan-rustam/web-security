@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#
+# Pre-commit hook: refuse a commit that introduces a NEW baseline failure.
+#
+#   cp integrations/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+#
+# Uses .wsb-baseline if present, so existing findings do not block you — only
+# something you are adding right now.
+SCAN="${WSB_SCAN:-$HOME/.claude/skills/web-security-baseline/scripts/scan.sh}"
+[ -x "$SCAN" ] || { echo "web-security-baseline: scanner not found at $SCAN (set WSB_SCAN)"; exit 0; }
+
+out=$("$SCAN" . --brief 2>&1); code=$?
+if [ "$code" -ne 0 ]; then
+  echo "$out"
+  echo
+  echo "web-security-baseline: this commit introduces a new failure."
+  echo "  fix it, or if it is accepted:  $SCAN . --write-baseline"
+  echo "  to bypass once:                git commit --no-verify"
+  exit 1
+fi
+exit 0

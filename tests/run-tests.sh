@@ -134,6 +134,65 @@ expect_exit "a NEW finding fails again" "$d" 1
 expect_exit "--no-baseline ignores it"  "$d" 1 --no-baseline
 
 echo
+echo "── multi-language · a real backend must never read as frontend-only ──"
+d=$(mk go-bad); printf 'module x\ngo 1.22\n' > "$d/go.mod"
+cat > "$d/main.go" <<'GO'
+package main
+import ("crypto/md5"; "net/http")
+func login(w http.ResponseWriter, r *http.Request) {
+    pw := r.FormValue("password")
+    h := md5.Sum([]byte(pw))
+    q := "SELECT * FROM users WHERE pw = '" + string(h[:]) + "'"
+    db.Query(q)
+}
+GO
+expect "go: md5 password fails"        "$d" 10 FAIL
+expect "go: unthrottled login fails"   "$d" 11 FAIL
+expect "go: concatenated SQL fails"    "$d" 13 FAIL
+
+d=$(mk go-good); printf 'module x\ngo 1.22\n' > "$d/go.mod"
+cat > "$d/main.go" <<'GO'
+package main
+import ("golang.org/x/crypto/bcrypt"; "net/http"; "github.com/go-chi/httprate")
+func login(w http.ResponseWriter, r *http.Request) {
+    hash, _ := bcrypt.GenerateFromPassword([]byte(r.FormValue("password")), 12)
+    db.Query("SELECT * FROM users WHERE pw = $1", hash)
+}
+GO
+expect "go: bcrypt passes"             "$d" 10 PASS
+expect "go: httprate passes"           "$d" 11 PASS
+expect "go: bound parameter passes"    "$d" 13 PASS
+
+echo
+echo "── unknown language · never a confident verdict ──"
+d=$(mk java); printf '<project><artifactId>a</artifactId></project>\n' > "$d/pom.xml"
+mkdir -p "$d/src"; printf 'class L { void h(String password){ String q = "SELECT 1"; } }\n' > "$d/src/L.java"
+expect "java: hashing is MANUAL"       "$d" 10 MANUAL
+expect "java: rate limit is MANUAL"    "$d" 11 MANUAL
+expect "java: SQL is MANUAL"           "$d" 13 MANUAL
+
+echo
+echo "── output formats ──"
+d=$(mk formats); printf 'module x\ngo 1.22\n' > "$d/go.mod"
+printf 'package main\nfunc f(){ q := "SELECT * FROM t WHERE a = \x27" + b + "\x27" }\n' > "$d/m.go"
+if command -v python3 >/dev/null 2>&1; then
+  if bash "$SCAN" "$d" --sarif 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["version"]=="2.1.0"; assert d["runs"][0]["results"]' 2>/dev/null
+  then ok "SARIF is valid and non-empty"; else bad "SARIF is valid and non-empty" "parse failed or empty"; fi
+  if bash "$SCAN" "$d" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert any(f["severity"] for f in d["findings"])' 2>/dev/null
+  then ok "JSON carries severity"; else bad "JSON carries severity" "parse failed"; fi
+fi
+
+echo
+echo "── findings keep their file path even in a one-file repo ──"
+d=$(mk onefile); printf 'module x\ngo 1.22\n' > "$d/go.mod"
+printf 'package main\nimport "crypto/md5"\nfunc f(password string){ md5.Sum([]byte(password)) }\n' > "$d/only.go"
+# Capture first: with `set -o pipefail`, piping scan.sh straight into grep
+# reports the SCANNER's exit code (1, because findings exist), not grep's.
+out=$(bash "$SCAN" "$d" 2>&1 || true)
+if printf '%s' "$out" | grep -q "only.go"; then ok "single-file repo keeps the path"
+else bad "single-file repo keeps the path" "grep drops the filename without -H"; fi
+
+echo
 echo "── taint analyser · unit cases ──"
 if command -v python3 >/dev/null 2>&1; then
   out=$(python3 "$TAINT" "$TMP/sql-allowlist/app.py" 2>/dev/null | wc -l | tr -d ' ')

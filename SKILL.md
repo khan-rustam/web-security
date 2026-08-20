@@ -68,6 +68,12 @@ starts being a failure rather than a warning. With `--live URL` it additionally
 checks the headers a running site really serves, which is the only way to catch
 a proxy stripping what your config sets.
 
+Languages: Python, TypeScript/JavaScript, Go, Ruby, PHP and .NET idioms are
+recognised. If the repo contains a backend language it does **not** know (Java,
+Kotlin, Rust), it says so at the top and reports the language-dependent points
+MANUAL rather than passing them — a confident green on a stack it cannot read is
+the worst thing this tool could do.
+
 It still **cannot** prove **4, 5, 6, 7, 12, 14, 16, 17** — these need reading the code,
 because absence of a bad pattern is not presence of a control. A clean scan on
 those eight means *nothing was detected*, which is not the same as *the control

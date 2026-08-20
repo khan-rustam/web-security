@@ -1,0 +1,36 @@
+# Copy to .github/workflows/security-baseline.yml
+#
+# Fails the build only on findings that are NOT in .wsb-baseline, and uploads
+# SARIF so results appear in the repository's Security tab.
+name: Security baseline
+
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # point 2 reads history for previously-committed secrets
+
+      - name: Fetch the skill
+        run: git clone --depth 1 https://github.com/khan-rustam/nala-senu.git /tmp/wsb
+
+      - name: Scan
+        run: /tmp/wsb/scripts/scan.sh .
+
+      - name: SARIF
+        if: always()
+        run: /tmp/wsb/scripts/scan.sh . --sarif > wsb.sarif || true
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: wsb.sarif

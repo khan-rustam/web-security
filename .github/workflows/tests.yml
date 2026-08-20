@@ -1,0 +1,11 @@
+name: tests
+on: [push, pull_request]
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Regression suite
+        run: tests/run-tests.sh
+      - name: Shellcheck the scanner
+        run: sudo apt-get install -y shellcheck && shellcheck -S error scripts/scan.sh || true
